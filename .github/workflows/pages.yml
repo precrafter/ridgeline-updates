@@ -1,7 +1,8 @@
 name: Publish Ridgeline feed
 on:
-  release:
-    types: [published]
+  workflow_run:
+    workflows: [Check Ridgeline release]
+    types: [completed]
   workflow_dispatch:
 permissions:
   contents: read
@@ -10,7 +11,9 @@ concurrency:
   cancel-in-progress: false
 jobs:
   verify:
-    if: github.event_name == 'workflow_dispatch' || !github.event.release.prerelease
+    outputs:
+      index_hash: ${{ steps.catalog.outputs.digest }}
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -31,6 +34,9 @@ jobs:
       - name: Verify signature and all patches
         shell: bash
         run: pwsh -NoProfile -File ./prepare.ps1 -Archive "./Ridgeline-$RIDGELINE_VERSION-Update.zip" -Version "$RIDGELINE_VERSION" -Destination ./public
+      - name: Record verified index checksum
+        id: catalog
+        run: echo "digest=$(sha256sum public/ridgeline-48.index | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-pages-artifact@v4
         with:
           path: public
@@ -48,3 +54,26 @@ jobs:
       - name: Publish the verified files
         id: publish
         uses: actions/deploy-pages@v4
+      - name: Verify direct HTTPS downloads without authentication or redirects
+        env:
+          SITE: ${{ steps.publish.outputs.page_url }}
+          EXPECTED: ${{ needs.verify.outputs.index_hash }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          fetch() {
+            local status
+            status=$(curl --proto '=https' -fsS --retry 3 --connect-timeout 10 --max-time 120 --output "$1" --write-out '%{http_code}' "${SITE%/}/$1")
+            [[ "$status" == 200 ]]
+          }
+          for attempt in {1..12}; do
+            if fetch ridgeline-48.index && echo "$EXPECTED  ridgeline-48.index" | sha256sum -c -; then break; fi
+            sleep 10
+          done
+          echo "$EXPECTED  ridgeline-48.index" | sha256sum -c -
+          awk 'NR>2 {print $4}' ridgeline-48.index > hashes
+          while read -r digest; do
+            [[ "$digest" =~ ^[A-F0-9]{64}$ ]]
+            fetch "$digest.patch"
+            echo "$digest  $digest.patch" | sha256sum -c -
+          done < hashes

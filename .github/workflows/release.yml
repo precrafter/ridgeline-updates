@@ -1,0 +1,21 @@
+name: Check Ridgeline release
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  check:
+    if: github.event_name == 'workflow_dispatch' || !github.event.release.prerelease
+    runs-on: ubuntu-latest
+    steps:
+      - name: Confirm latest stable release contains a patch archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" > release.json
+          tag=$(jq -r .tag_name release.json)
+          [[ "$tag" =~ ^v[0-9]{1,5}(\.[0-9]{1,5}){1,3}$ ]]
+          jq -e --arg name "Ridgeline-${tag#v}-Update.zip" 'any(.assets[]; .name == $name and .state == "uploaded")' release.json
